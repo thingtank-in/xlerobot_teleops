@@ -11,6 +11,17 @@ no Node, no Python on the board. Design: [xlerobot_architecture/docs/06-teleops.
 browser  <-- HTTP + one WebSocket (JSON + binary JPEG) -->  xlerobot_teleops  <-- Unix socket -->  xlerobot_runtime
 ```
 
+## Demo
+
+[![the page while driving](docs/demo/interface.jpg)](docs/demo/interface.mp4)
+
+- [`docs/demo/interface.mp4`](docs/demo/interface.mp4): the page in a browser on a laptop, over WiFi, while both arms,
+  the head and the base are driven (small moves). 43 s.
+- [`docs/demo/cameras.mp4`](docs/demo/cameras.mp4): the three camera streams of the same run, recorded off the socket
+  by a second client at the same time, with their real frame timing. 35 s.
+- [`docs/demo/drive.py`](docs/demo/drive.py): the script that drove the page (Chrome DevTools Protocol) and recorded
+  the frames, so the demo can be redone.
+
 ## Run
 
 On the robot computer, with the runtime up (`xlerobot_runtime` serving `/run/xlerobot/robotd.sock` or
