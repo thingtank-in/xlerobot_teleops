@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XLeRobot teleop</title>
+<style>
+  :root { color-scheme: dark; --bg:#14161a; --panel:#1e2126; --line:#2c3038; --fg:#e6e6e6; --dim:#9aa0a8; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --acc:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:2; }
+  header .status span { margin-right:14px; color:var(--dim); }
+  header .status b { color:var(--fg); }
+  button { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:#2a2e36; color:var(--fg); cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  button.stop { background:var(--bad); color:#fff; font-weight:700; border-color:var(--bad); padding:6px 20px; }
+  button.on { background:#1f4f2a; border-color:var(--ok); }
+  button:disabled { opacity:.45; cursor:default; }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap:12px; padding:12px; }
+  .cams { grid-column: 1 / -1; display:grid; grid-template-columns: repeat(3, 1fr); gap:12px; }
+  .cam { background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .cam img { display:block; width:100%; aspect-ratio: 4/3; object-fit: contain; background:#000; }
+  .cam .cap { padding:4px 8px; color:var(--dim); font-size:12px; display:flex; justify-content:space-between; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .panel h2 { margin:0 0 8px; font-size:14px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+  .joint { display:grid; grid-template-columns: 110px 1fr 70px 50px; gap:8px; align-items:center; margin:4px 0; }
+  .joint input[type=range] { width:100%; }
+  .joint .deg { text-align:right; font-variant-numeric: tabular-nums; }
+  .joint .tmp { text-align:right; color:var(--dim); font-size:12px; }
+  .joint .tmp.hot { color:var(--warn); }
+  .keys { color:var(--dim); font-size:12px; margin-top:6px; }
+  kbd { font: 11px/1 ui-monospace, monospace; padding:2px 5px; border:1px solid var(--line); border-radius:4px; background:#0f1115; }
+  #log { grid-column: 1 / -1; max-height:120px; overflow:auto; font: 12px/1.5 ui-monospace, monospace; color:var(--dim); }
+  #log .err { color:var(--bad); }
+  .pill { padding:2px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); }
+  .pill.enabled { border-color:var(--ok); color:var(--ok); }
+  .pill.fault { border-color:var(--bad); color:var(--bad); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  label.inline { color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="status">
+    <span>link <b id="link">connecting</b></span>
+    <span>robot <b id="mode" class="pill">—</b></span>
+    <span>driver <b id="driver">nobody</b></span>
+    <span>bus <b id="bus">—</b> Hz</span>
+    <span>max <b id="temp">—</b> °C</span>
+    <span>base <b id="basest">—</b></span>
+  </div>
+  <div class="row" style="margin-left:auto">
+    <button id="drive">Take control</button>
+    <button id="enable">Torque on</button>
+    <button id="home">Home</button>
+    <button id="release">Release</button>
+    <button id="stop" class="stop">STOP</button>
+  </div>
+</header>
+<main>
+  <section class="cams" id="cams"></section>
+
+  <section class="panel" id="left"><h2>Left arm</h2></section>
+  <section class="panel" id="right"><h2>Right arm</h2></section>
+
+  <section class="panel">
+    <h2>Head</h2>
+    <div id="head"></div>
+    <div class="keys"><kbd>I</kbd>/<kbd>K</kbd> tilt &nbsp; <kbd>J</kbd>/<kbd>L</kbd> pan</div>
+  </section>
+
+  <section class="panel">
+    <h2>Base</h2>
+    <div class="row">
+      <label class="inline">speed</label>
+      <button data-speed="0" class="spd on">1 slow</button>
+      <button data-speed="1" class="spd">2</button>
+      <button data-speed="2" class="spd">3 fast</button>
+      <label class="inline" style="margin-left:12px">arm speed</label>
+      <input id="armspeed" type="range" min="0.5" max="6" step="0.5" value="2" style="width:120px">
+      <span id="armspeedv" class="inline">2</span>
+    </div>
+    <div class="keys">
+      <kbd>↑</kbd><kbd>↓</kbd> forward/back &nbsp; <kbd>←</kbd><kbd>→</kbd> strafe &nbsp; <kbd>[</kbd><kbd>]</kbd> turn &nbsp;
+      <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> speed &nbsp; <kbd>space</kbd> STOP<br>
+      left arm <kbd>Q</kbd><kbd>E</kbd> pan <kbd>R</kbd><kbd>F</kbd> roll <kbd>T</kbd><kbd>G</kbd> gripper &nbsp;
+      right arm <kbd>7</kbd><kbd>9</kbd> pan <kbd>/</kbd><kbd>*</kbd> roll <kbd>+</kbd><kbd>-</kbd> gripper
+      (keys move while held; base stops on release, and the robot stops the base by itself 0.5 s after the last command)
+    </div>
+  </section>
+
+  <div id="log"></div>
+</main>
+<script>
+'use strict';
+const JOINTS = ['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
+const SPEEDS = [{xy:0.1, wz:30},{xy:0.2, wz:60},{xy:0.3, wz:90}];   // m/s, deg/s (old stack's levels)
+const $ = id => document.getElementById(id);
+let ws, me = null, driver = null, speed = 0, lastState = null;
+const target = {left:{}, right:{}};      // slider targets, norm units (-100..100, gripper 0..100)
+const cmd = {left:{}, right:{}};         // last sent goals
+const headTarget = {pan:null, tilt:null};
+const held = new Set();
+
+function log(msg, err) {
+  const d = document.createElement('div'); d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  if (err) d.className = 'err';
+  const l = $('log'); l.prepend(d); while (l.children.length > 60) l.lastChild.remove();
+}
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+const iDrive = () => driver !== null && driver === me;
+
+// ---- joint panels
+function buildArm(side) {
+  const sec = $(side);
+  for (const j of JOINTS) {
+    const row = document.createElement('div'); row.className = 'joint';
+    const min = j === 'gripper' ? 0 : -100;
+    row.innerHTML = `<span>${j}</span><input type="range" min="${min}" max="100" step="0.5" value="0" data-arm="${side}" data-joint="${j}">
+      <span class="deg">—</span><span class="tmp">—</span>`;
+    sec.appendChild(row);
+    const r = row.querySelector('input');
+    r.addEventListener('input', () => { target[side][j] = +r.value; });
+    row.dataset.joint = j;
+  }
+  sec.insertAdjacentHTML('beforeend', `<div class="keys">sliders are the target; the arm follows at "arm speed" (% of range per tick, 20 ticks/s)</div>`);
+}
+buildArm('left'); buildArm('right');
+$('head').innerHTML = ['pan','tilt'].map(j => `<div class="joint"><span>${j}</span><input type="range" min="-90" max="90" step="1" value="0" data-head="${j}"><span class="deg">—</span><span class="tmp">—</span></div>`).join('');
+for (const r of document.querySelectorAll('input[data-head]')) r.addEventListener('input', () => { headTarget[r.dataset.head] = +r.value; });
+
+// ---- state display
+function showState(s) {
+  lastState = s;
+  $('mode').textContent = s.mode; $('mode').className = 'pill ' + s.mode;
+  $('bus').textContent = Object.values(s.bus).map(b => b.rate_hz.toFixed(0)).join('/');
+  let maxT = 0;
+  for (const [side, joints] of Object.entries(s.arms)) {
+    for (const j of joints) {
+      const name = j.name.replace(/^(left|right)_arm_/, '');
+      const row = document.querySelector(`#${side} .joint[data-joint="${name}"]`);
+      if (!row) continue;
+      row.querySelector('.deg').textContent = name === 'gripper' ? j.norm.toFixed(0) + ' %' : j.deg.toFixed(1) + '°';
+      const t = row.querySelector('.tmp'); t.textContent = j.temp_c == null ? '' : j.temp_c + '°C'; t.classList.toggle('hot', j.temp_c >= 55);
+      maxT = Math.max(maxT, j.temp_c || 0);
+      // Until the user has touched a slider, it tracks the robot so taking control does not jump.
+      if (!(name in target[side])) { row.querySelector('input').value = j.norm; cmd[side][name] = j.norm; }
+    }
+  }
+  s.head.forEach((j, i) => {
+    const key = i === 0 ? 'pan' : 'tilt';
+    const row = document.querySelector(`#head .joint:nth-child(${i + 1})`);
+    row.querySelector('.deg').textContent = j.deg.toFixed(1) + '°';
+    row.querySelector('.tmp').textContent = j.temp_c == null ? '' : j.temp_c + '°C';
+    maxT = Math.max(maxT, j.temp_c || 0);
+    if (headTarget[key] === null) { row.querySelector('input').value = j.deg; headTarget[key] = j.deg; headTarget[key + '_sent'] = j.deg; }
+  });
+  $('temp').textContent = maxT; $('temp').style.color = maxT >= 55 ? 'var(--warn)' : '';
+  $('basest').textContent = s.base.watchdog_ok ? 'armed' : 'idle';
+}
+
+// ---- cameras
+const camImgs = {};
+function buildCams(list) {
+  const c = $('cams'); c.innerHTML = '';
+  for (const cam of list) {
+    const d = document.createElement('div'); d.className = 'cam';
+    d.innerHTML = `<img alt="${cam.id}"><div class="cap"><span>${cam.id}</span><span>${cam.width}x${cam.height} · <span class="fps">0</span> fps</span></div>`;
+    c.appendChild(d);
+    camImgs[cam.id] = { img: d.querySelector('img'), fps: d.querySelector('.fps'), n: 0, url: null };
+  }
+}
+setInterval(() => { for (const c of Object.values(camImgs)) { c.fps.textContent = c.n; c.n = 0; } }, 1000);
+
+// ---- websocket
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { $('link').textContent = 'up'; };
+  ws.onclose = () => { $('link').textContent = 'down'; me = null; driver = null; refreshButtons(); setTimeout(connect, 1000); };
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string') {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'state') showState(m);
+      else if (m.type === 'hello') { me = m.you; driver = m.driver; buildCams(m.cameras); refreshButtons(); log(`connected as tab ${me}; ${m.cameras.length} cameras`); }
+      else if (m.type === 'driver') { driver = m.id; refreshButtons(); log(driver === null ? 'nobody is driving' : (iDrive() ? 'you are driving' : `tab ${driver} is driving`)); }
+      else if (m.type === 'error') log(m.msg, true);
+      return;
+    }
+    const b = new Uint8Array(ev.data); const n = b[0]; const id = new TextDecoder().decode(b.subarray(1, 1 + n));
+    const c = camImgs[id]; if (!c) return;
+    const url = URL.createObjectURL(new Blob([b.subarray(1 + n)], {type: 'image/jpeg'}));
+    c.img.onload = () => URL.revokeObjectURL(url);
+    c.img.src = url; c.n++;
+  };
+}
+connect();
+
+function refreshButtons() {
+  const d = iDrive();
+  $('drive').textContent = d ? 'Driving (tab ' + me + ')' : (driver === null ? 'Take control' : 'Tab ' + driver + ' is driving');
+  $('drive').className = d ? 'on' : '';
+  $('driver').textContent = driver === null ? 'nobody' : (d ? 'you' : 'tab ' + driver);
+  for (const id of ['enable','home','release']) $(id).disabled = !d;
+}
+$('drive').onclick = () => send({type:'drive'});
+$('stop').onclick = () => { send({type:'stop'}); resetTargets(); log('STOP'); };
+$('release').onclick = () => { if (confirm('Release: torque OFF on every joint. Hold the arms. Continue?')) { send({type:'release'}); resetTargets(); } };
+$('home').onclick = () => { if (confirm('Home: every joint moves to its home pose. Space clear?')) { send({type:'home'}); resetTargets(); } };
+let torque = false;
+$('enable').onclick = () => { torque = !(lastState && lastState.mode === 'enabled'); send({type:'enable', on: torque}); resetTargets(); };
+function resetTargets() { target.left = {}; target.right = {}; cmd.left = {}; cmd.right = {}; headTarget.pan = headTarget.tilt = null; }
+for (const b of document.querySelectorAll('.spd')) b.onclick = () => setSpeed(+b.dataset.speed);
+function setSpeed(i) { speed = i; document.querySelectorAll('.spd').forEach(b => b.classList.toggle('on', +b.dataset.speed === i)); }
+$('armspeed').oninput = () => $('armspeedv').textContent = $('armspeed').value;
+
+// ---- keyboard
+const KEYMAP = {
+  q:['left','shoulder_pan',1], e:['left','shoulder_pan',-1], r:['left','wrist_roll',1], f:['left','wrist_roll',-1], t:['left','gripper',1], g:['left','gripper',-1],
+  '7':['right','shoulder_pan',1], '9':['right','shoulder_pan',-1], '/':['right','wrist_roll',1], '*':['right','wrist_roll',-1], '+':['right','gripper',1], '-':['right','gripper',-1],
+};
+window.addEventListener('keydown', ev => {
+  if (ev.target.tagName === 'INPUT' && ev.target.type !== 'range') return;
+  if (ev.key === ' ') { ev.preventDefault(); $('stop').onclick(); return; }
+  if ('123'.includes(ev.key) && ev.key !== '') { if (['1','2','3'].includes(ev.key)) { setSpeed(+ev.key - 1); return; } }
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(ev.key)) ev.preventDefault();
+  held.add(ev.key);
+});
+window.addEventListener('keyup', ev => held.delete(ev.key));
+window.addEventListener('blur', () => held.clear());
+
+// ---- 20 Hz tick: ramp arm goals, nudge head, send base
+let baseWasMoving = false;
+setInterval(() => {
+  if (!iDrive() || !lastState) return;
+  const step = +$('armspeed').value;
+  for (const [k, [side, j, dir]] of Object.entries(KEYMAP)) if (held.has(k)) {
+    const min = j === 'gripper' ? 0 : -100;
+    const cur = j in target[side] ? target[side][j] : (cmd[side][j] ?? 0);
+    target[side][j] = Math.max(min, Math.min(100, cur + dir * 1.5));
+    document.querySelector(`#${side} input[data-joint="${j}"]`).value = target[side][j];
+  }
+  for (const side of ['left','right']) {
+    const out = {};
+    for (const [j, t] of Object.entries(target[side])) {
+      const c = cmd[side][j] ?? t;
+      if (Math.abs(t - c) < 1e-6) continue;
+      const n = Math.abs(t - c) <= step ? t : c + Math.sign(t - c) * step;
+      cmd[side][j] = n; out[j] = n;
+    }
+    if (Object.keys(out).length) send({type:'arm', arm: side, joints: out, unit: 'norm'});
+  }
+  // head: keys nudge the target 1 deg per tick; sliders set it
+  if (held.has('j')) headTarget.pan = Math.min(90, (headTarget.pan ?? 0) + 1);
+  if (held.has('l')) headTarget.pan = Math.max(-90, (headTarget.pan ?? 0) - 1);
+  if (held.has('i')) headTarget.tilt = Math.min(90, (headTarget.tilt ?? 0) + 1);
+  if (held.has('k')) headTarget.tilt = Math.max(-90, (headTarget.tilt ?? 0) - 1);
+  const h = {};
+  for (const k of ['pan','tilt']) if (headTarget[k] !== null && headTarget[k] !== headTarget[k + '_sent']) {
+    const c = headTarget[k + '_sent'] ?? headTarget[k];
+    const n = Math.abs(headTarget[k] - c) <= 3 ? headTarget[k] : c + Math.sign(headTarget[k] - c) * 3;
+    headTarget[k + '_sent'] = n; h[k] = n; document.querySelector(`#head input[data-head="${k}"]`).value = headTarget[k];
+  }
+  if (Object.keys(h).length) send({type:'head', ...h});
+  // base: resend while held (the runtime's 500 ms watchdog needs it), one zero when released
+  const s = SPEEDS[speed];
+  const vx = (held.has('ArrowUp') ? s.xy : 0) - (held.has('ArrowDown') ? s.xy : 0);
+  const vy = (held.has('ArrowLeft') ? s.xy : 0) - (held.has('ArrowRight') ? s.xy : 0);
+  const wz = (held.has('[') ? s.wz : 0) - (held.has(']') ? s.wz : 0);
+  const moving = vx || vy || wz;
+  if (moving || baseWasMoving) send({type:'base', vx, vy, wz});
+  baseWasMoving = !!moving;
+}, 50);
+</script>
+</body>
+</html>
