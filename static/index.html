@@ -96,7 +96,7 @@
 const JOINTS = ['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 const SPEEDS = [{xy:0.1, wz:30},{xy:0.2, wz:60},{xy:0.3, wz:90}];   // m/s, deg/s (old stack's levels)
 const $ = id => document.getElementById(id);
-let ws, me = null, driver = null, speed = 0, lastState = null;
+let ws, me = null, driver = null, speed = 0, lastState = null, lastFault = null;
 const target = {left:{}, right:{}};      // slider targets, norm units (-100..100, gripper 0..100)
 const cmd = {left:{}, right:{}};         // last sent goals
 const headTarget = {pan:null, tilt:null};
@@ -132,7 +132,9 @@ for (const r of document.querySelectorAll('input[data-head]')) r.addEventListene
 // ---- state display
 function showState(s) {
   lastState = s;
-  $('mode').textContent = s.mode; $('mode').className = 'pill ' + s.mode;
+  $('mode').textContent = s.mode + (s.fault ? ': ' + s.fault : ''); $('mode').className = 'pill ' + s.mode;
+  if (s.fault && s.fault !== lastFault) log('FAULT ' + s.fault + ' (torque is off on that bus; press Torque on to clear once the cause is gone)', true);
+  lastFault = s.fault || null;
   $('enable').textContent = s.mode === 'enabled' ? 'Torque off' : 'Torque on';
   $('bus').textContent = Object.values(s.bus).map(b => b.rate_hz.toFixed(0)).join('/');
   let maxT = 0;

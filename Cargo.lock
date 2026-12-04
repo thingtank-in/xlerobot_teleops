@@ -852,7 +852,7 @@ checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
 [[package]]
 name = "xlerobot_ipc"
 version = "0.1.0"
-source = "git+https://github.com/thingtank-in/xlerobot_rust?rev=2440076#2440076d93262aea8b80bd1001d428a849e160c0"
+source = "git+https://github.com/thingtank-in/xlerobot_rust?rev=0d19367#0d19367d783567a06b832b4fdb3da128153b2668"
 dependencies = [
  "anyhow",
  "serde",
