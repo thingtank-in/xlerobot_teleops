@@ -51,9 +51,31 @@ async fn main() -> Result<()> {
     let router = Router::new()
         .route("/", get(|| async { Html(PAGE) }))
         .route("/ws", get(ws::upgrade))
-        .with_state(app);
+        .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(&args.listen).await?;
     println!("serving http://{}/", listener.local_addr()?);
-    axum::serve(listener, router).await?;
+    let bridge = app.bridge.clone();
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    // Ctrl-C or SIGTERM: stop any motion and give the runtime back. Torque is left as it is so an
+    // arm that is holding a pose does not drop; `robotctl release` or the page's Release does that.
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = bridge.stop();
+        bridge.drop_control();
+    })
+    .await;
+    println!("stopped");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("SIGTERM handler");
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term.recv() => {},
+    }
+    println!("shutting down: stopping the robot, handing control back");
 }

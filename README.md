@@ -34,6 +34,21 @@ cargo run --release -- --listen 0.0.0.0:8080 --socket ~/.xlerobot/robotd.sock
 
 Open the page from any machine on the LAN. Several tabs may watch; one drives.
 
+## Stop
+
+Two steps, in this order, so nothing is left holding torque:
+
+```bash
+robotctl release                 # torque off on every joint, base zeroed (hold the arms, they go slack)
+pkill -TERM -f xlerobot_teleops  # or Ctrl-C in its terminal; or: sudo systemctl stop xlerobot-teleops
+```
+
+`robotctl` is `cargo build --release -p xlerobot_ipc --example robotctl` in xlerobot_rust
+(`target/release/examples/robotctl`). The page's **Release** button does the same as the first line.
+On SIGTERM or Ctrl-C the server stops any motion, hands the runtime back and exits; it does not touch
+torque, so an arm holding a pose does not drop if the server is restarted. The runtime keeps serving
+the socket; stop it last (`pkill -TERM -f xlerobot_runtime`, or `sudo systemctl stop xlerobot-runtime`).
+
 ## The page
 
 | Control | What it sends |
