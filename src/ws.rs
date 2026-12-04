@@ -19,10 +19,13 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc};
 use xlerobot_ipc::{ArmIntent, Unit};
 
 use crate::bridge::Bridge;
+
+/// The newest undelivered frame per camera for one tab.
+type Latest = std::sync::Mutex<BTreeMap<Arc<str>, Arc<Vec<u8>>>>;
 
 pub struct App {
     pub bridge: Arc<Bridge>,
@@ -67,8 +70,13 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
     let (mut sink, mut source) = socket.split();
     use futures_util::{SinkExt, StreamExt};
 
-    // Everything bound for the browser goes through one channel so the sink has one writer.
-    let (out_tx, mut out_rx) = mpsc::channel::<Message>(16);
+    // Everything bound for the browser goes through one writer task. Text (state, driver,
+    // errors) has a small queue and goes first. Frames keep only the newest per camera: on a link
+    // that cannot carry three 30 fps streams the pictures get older-frame-skipping, not latency,
+    // and the state keeps flowing.
+    let (out_tx, mut out_rx) = mpsc::channel::<Message>(8);
+    let latest: Arc<Latest> = Default::default();
+    let frame_ready = Arc::new(Notify::new());
     let hello = json!({
         "type": "hello",
         "you": id,
@@ -77,15 +85,32 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
     });
     let _ = out_tx.send(Message::Text(hello.to_string().into())).await;
 
-    let writer = tokio::spawn(async move {
-        while let Some(m) = out_rx.recv().await {
-            if sink.send(m).await.is_err() {
-                break;
+    let writer = {
+        let latest = latest.clone();
+        let frame_ready = frame_ready.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    m = out_rx.recv() => match m {
+                        Some(m) => { if sink.send(m).await.is_err() { break; } }
+                        None => break,
+                    },
+                    _ = frame_ready.notified() => {
+                        let pending: Vec<(Arc<str>, Arc<Vec<u8>>)> = std::mem::take(&mut *latest.lock().unwrap()).into_iter().collect();
+                        for (cam, jpeg) in pending {
+                            let mut buf = Vec::with_capacity(1 + cam.len() + jpeg.len());
+                            buf.push(cam.len() as u8);
+                            buf.extend_from_slice(cam.as_bytes());
+                            buf.extend_from_slice(&jpeg);
+                            if sink.send(Message::Binary(buf.into())).await.is_err() { return; }
+                        }
+                    }
+                }
             }
-        }
-    });
+        })
+    };
 
-    // State and frames: a slow tab skips, never queues (try_send).
     let mut state_rx = app.bridge.state_tx.subscribe();
     let mut frame_rx = app.bridge.frame_tx.subscribe();
     let mut driver_rx = app.driver_tx.subscribe();
@@ -95,17 +120,15 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
             loop {
                 tokio::select! {
                     s = state_rx.recv() => match s {
+                        // A full queue means the link is behind: skip this state, a newer one follows.
                         Ok(s) => { let _ = out_tx.try_send(Message::Text(s.as_str().into())); }
                         Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(_) => break,
                     },
                     f = frame_rx.recv() => match f {
                         Ok((cam, jpeg)) => {
-                            let mut buf = Vec::with_capacity(1 + cam.len() + jpeg.len());
-                            buf.push(cam.len() as u8);
-                            buf.extend_from_slice(cam.as_bytes());
-                            buf.extend_from_slice(&jpeg);
-                            let _ = out_tx.try_send(Message::Binary(buf.into()));
+                            latest.lock().unwrap().insert(cam, jpeg);
+                            frame_ready.notify_one();
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(_) => break,
