@@ -101,21 +101,23 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
         let frame_ready = frame_ready.clone();
         tokio::spawn(async move {
             // A send that does not finish within SEND_TIMEOUT means the browser stopped reading.
+            // Returns why the writer must end: `Some(true)` stalled, `Some(false)` closed.
             async fn send_within(
                 sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
                 m: Message,
-            ) -> bool {
-                matches!(
-                    tokio::time::timeout(SEND_TIMEOUT, sink.send(m)).await,
-                    Ok(Ok(()))
-                )
+            ) -> Option<bool> {
+                match tokio::time::timeout(SEND_TIMEOUT, sink.send(m)).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(_)) => Some(false),
+                    Err(_) => Some(true),
+                }
             }
             loop {
                 tokio::select! {
                     biased;
                     m = out_rx.recv() => match m {
-                        Some(m) => { if !send_within(&mut sink, m).await { break; } }
-                        None => break,
+                        Some(m) => { if let Some(stalled) = send_within(&mut sink, m).await { return stalled; } }
+                        None => return false,
                     },
                     _ = frame_ready.notified() => {
                         let pending: Vec<(Arc<str>, Arc<Vec<u8>>)> = std::mem::take(&mut *latest.lock().unwrap()).into_iter().collect();
@@ -124,7 +126,7 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
                             buf.push(cam.len() as u8);
                             buf.extend_from_slice(cam.as_bytes());
                             buf.extend_from_slice(&jpeg);
-                            if !send_within(&mut sink, Message::Binary(buf.into())).await { return; }
+                            if let Some(stalled) = send_within(&mut sink, Message::Binary(buf.into())).await { return stalled; }
                         }
                     }
                 }
@@ -171,8 +173,10 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
                 Some(Ok(m)) => m,
                 _ => break,
             },
-            _ = &mut writer => {
-                eprintln!("tab {id}: not reading for {SEND_TIMEOUT:?}, closing it");
+            stalled = &mut writer => {
+                if matches!(stalled, Ok(true)) {
+                    eprintln!("tab {id}: not reading for {SEND_TIMEOUT:?}, closing it");
+                }
                 break;
             }
         };
