@@ -3,16 +3,20 @@
 //!
 //! Server to browser: `{"type":"hello", cameras, you}`, `{"type":"state", ...RobotState}`,
 //! `{"type":"driver", id|null}`, `{"type":"error", msg}`.
-//! Browser to server: `{"type":"drive"}` take control, `{"type":"enable", on}`, `home`, `stop`,
+//! Browser to server: `{"type":"drive", take_over?}` take control, `{"type":"enable", on}`, `home`, `stop`,
 //! `release`, `{"type":"arm", arm, joints, unit}`, `{"type":"head", pan?, tilt?}`,
 //! `{"type":"base", vx, vy, wz}`.
 //!
 //! One tab drives at a time; the rest watch. When the driving tab goes away the robot is stopped
-//! and control is handed back (torque stays as it was, so an arm does not drop).
+//! and control is handed back (torque stays as it was, so an arm does not drop). A tab that stops
+//! reading (asleep, frozen, on a dead link) is closed after [`SEND_TIMEOUT`], so it cannot keep
+//! control. Another tab may also take over with `{"type":"drive","take_over":true}`: the robot is
+//! stopped first, then control moves.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -23,6 +27,10 @@ use tokio::sync::{Mutex, Notify, broadcast, mpsc};
 use xlerobot_ipc::{ArmIntent, Unit};
 
 use crate::bridge::Bridge;
+
+/// A tab that has not taken one message off its socket for this long is closed. A tab that drives
+/// can then not hold control while it is asleep or its link is dead.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The newest undelivered frame per camera for one tab.
 type Latest = std::sync::Mutex<BTreeMap<Arc<str>, Arc<Vec<u8>>>>;
@@ -37,7 +45,10 @@ pub struct App {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Inbound {
-    Drive,
+    Drive {
+        #[serde(default)]
+        take_over: bool,
+    },
     Enable {
         on: bool,
     },
@@ -85,15 +96,25 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
     });
     let _ = out_tx.send(Message::Text(hello.to_string().into())).await;
 
-    let writer = {
+    let mut writer = {
         let latest = latest.clone();
         let frame_ready = frame_ready.clone();
         tokio::spawn(async move {
+            // A send that does not finish within SEND_TIMEOUT means the browser stopped reading.
+            async fn send_within(
+                sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+                m: Message,
+            ) -> bool {
+                matches!(
+                    tokio::time::timeout(SEND_TIMEOUT, sink.send(m)).await,
+                    Ok(Ok(()))
+                )
+            }
             loop {
                 tokio::select! {
                     biased;
                     m = out_rx.recv() => match m {
-                        Some(m) => { if sink.send(m).await.is_err() { break; } }
+                        Some(m) => { if !send_within(&mut sink, m).await { break; } }
                         None => break,
                     },
                     _ = frame_ready.notified() => {
@@ -103,7 +124,7 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
                             buf.push(cam.len() as u8);
                             buf.extend_from_slice(cam.as_bytes());
                             buf.extend_from_slice(&jpeg);
-                            if sink.send(Message::Binary(buf.into())).await.is_err() { return; }
+                            if !send_within(&mut sink, Message::Binary(buf.into())).await { return; }
                         }
                     }
                 }
@@ -143,7 +164,18 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
         })
     };
 
-    while let Some(Ok(msg)) = source.next().await {
+    // Read until the tab closes, or until the writer gives up on it (stalled browser or dead link).
+    loop {
+        let msg = tokio::select! {
+            m = source.next() => match m {
+                Some(Ok(m)) => m,
+                _ => break,
+            },
+            _ = &mut writer => {
+                eprintln!("tab {id}: not reading for {SEND_TIMEOUT:?}, closing it");
+                break;
+            }
+        };
         let Message::Text(text) = msg else { continue };
         let cmd: Inbound = match serde_json::from_str(&text) {
             Ok(c) => c,
@@ -175,22 +207,33 @@ async fn handle(socket: WebSocket, app: Arc<App>) {
     writer.abort();
 }
 
+/// Never waits: if the tab's queue is full the tab is behind, and the reader must not stall on it.
 async fn send_error(out: &mpsc::Sender<Message>, msg: String) {
-    let _ = out
-        .send(Message::Text(
-            json!({"type":"error","msg":msg}).to_string().into(),
-        ))
-        .await;
+    let _ = out.try_send(Message::Text(
+        json!({"type":"error","msg":msg}).to_string().into(),
+    ));
 }
 
 async fn dispatch(app: &Arc<App>, id: u64, cmd: Inbound) -> anyhow::Result<()> {
     let b = app.bridge.clone();
     match cmd {
         Inbound::Stop => tokio::task::spawn_blocking(move || b.stop()).await?,
-        Inbound::Drive => {
+        Inbound::Drive { take_over } => {
             let mut d = app.driver.lock().await;
             match *d {
-                Some(other) if other != id => anyhow::bail!("tab {other} is driving"),
+                Some(other) if other != id && !take_over => anyhow::bail!("tab {other} is driving"),
+                Some(other) if other != id => {
+                    // Stop whatever the other tab had going before this one gets the robot.
+                    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                        b.stop()?;
+                        b.control(|_| Ok(()))
+                    })
+                    .await??;
+                    eprintln!("tab {id} took over from tab {other}");
+                    *d = Some(id);
+                    let _ = app.driver_tx.send(Some(id));
+                    Ok(())
+                }
                 _ => {
                     // Make sure the runtime is ours before saying so.
                     tokio::task::spawn_blocking(move || b.control(|_| Ok(()))).await??;
@@ -211,7 +254,7 @@ async fn dispatch(app: &Arc<App>, id: u64, cmd: Inbound) -> anyhow::Result<()> {
                 Inbound::Arm { arm, joints, unit } => b.arm(&ArmIntent { arm, joints, unit }),
                 Inbound::Head { pan, tilt } => b.head(pan, tilt),
                 Inbound::Base { vx, vy, wz } => b.base(vx, vy, wz),
-                Inbound::Drive | Inbound::Stop => Ok(()),
+                Inbound::Drive { .. } | Inbound::Stop => Ok(()),
             })
             .await?
         }

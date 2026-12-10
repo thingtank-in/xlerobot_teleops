@@ -186,7 +186,12 @@ function connect() {
       const m = JSON.parse(ev.data);
       if (m.type === 'state') showState(m);
       else if (m.type === 'hello') { me = m.you; driver = m.driver; buildCams(m.cameras); refreshButtons(); log(`connected as tab ${me}; ${m.cameras.length} cameras`); }
-      else if (m.type === 'driver') { driver = m.id; refreshButtons(); log(driver === null ? 'nobody is driving' : (iDrive() ? 'you are driving' : `tab ${driver} is driving`)); }
+      else if (m.type === 'driver') {
+        const was = iDrive(); driver = m.id;
+        if (was && !iDrive()) resetTargets();
+        refreshButtons();
+        log(driver === null ? 'nobody is driving' : (iDrive() ? 'you are driving' : (was ? `tab ${driver} took over` : `tab ${driver} is driving`)), was && !iDrive());
+      }
       else if (m.type === 'error') log(m.msg, true);
       return;
     }
@@ -201,12 +206,16 @@ connect();
 
 function refreshButtons() {
   const d = iDrive();
-  $('drive').textContent = d ? 'Driving (tab ' + me + ')' : (driver === null ? 'Take control' : 'Tab ' + driver + ' is driving');
+  $('drive').textContent = d ? 'Driving (tab ' + me + ')' : (driver === null ? 'Take control' : 'Take over from tab ' + driver);
   $('drive').className = d ? 'on' : '';
   $('driver').textContent = driver === null ? 'nobody' : (d ? 'you' : 'tab ' + driver);
   for (const id of ['enable','home','release']) $(id).disabled = !d;
 }
-$('drive').onclick = () => send({type:'drive'});
+$('drive').onclick = () => {
+  if (iDrive()) return;
+  if (driver === null) send({type:'drive'});
+  else if (confirm(`Tab ${driver} is driving (maybe another window, or a tab left open). Take over? The robot stops first; torque stays as it is.`)) send({type:'drive', take_over: true});
+};
 $('stop').onclick = () => { send({type:'stop'}); resetTargets(); log('STOP'); };
 $('release').onclick = () => { if (confirm('Release: torque OFF on every joint. Hold the arms. Continue?')) { send({type:'release'}); resetTargets(); } };
 $('home').onclick = () => { if (confirm('Home: every joint moves to its home pose. Space clear?')) { send({type:'home'}); resetTargets(); } };

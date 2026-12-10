@@ -18,6 +18,9 @@ serde_json = "1.0"
 tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 xlerobot_ipc = { git = "https://github.com/thingtank-in/xlerobot_rust", rev = "0d19367" }
 
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+
 [profile.release]
 lto = true
 codegen-units = 1

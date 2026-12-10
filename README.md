@@ -54,6 +54,7 @@ the socket; stop it last (`pkill -TERM -f xlerobot_runtime`, or `sudo systemctl 
 | Control | What it sends |
 |---|---|
 | **Take control** | claims the runtime for this tab (`robot.claim`). Other tabs keep watching. |
+| **Take over from tab N** | shown while another tab drives. After a confirm, the robot is stopped (`robot.stop`) and control moves to this tab; torque stays as it was. For a tab left open in another window or on another machine. |
 | **Torque on / off** | `robot.enable`. Joints hold their position when on. |
 | **Home** | `robot.home`, after a confirm: every joint to its home pose. |
 | **Release** | `robot.release`, after a confirm: motion stopped, torque **off** everywhere. Hold the arms. |
@@ -64,7 +65,8 @@ the socket; stop it last (`pkill -TERM -f xlerobot_runtime`, or `sudo systemctl 
 | <kbd>Q</kbd><kbd>E</kbd> <kbd>R</kbd><kbd>F</kbd> <kbd>T</kbd><kbd>G</kbd> / <kbd>7</kbd><kbd>9</kbd> <kbd>/</kbd><kbd>*</kbd> <kbd>+</kbd><kbd>-</kbd> | shoulder pan, wrist roll, gripper of the left / right arm, the old laptop teleop's keys. |
 
 When the driving tab closes or loses its connection the robot is stopped and control is handed back; torque stays as it
-was so an arm does not drop. Camera images are the cameras' own MJPG frames, passed through untouched at the camera's
+was so an arm does not drop. A tab that stops reading for 5 s (asleep, frozen, on a dead link) is closed by the server
+the same way, so it cannot keep control; the page reconnects by itself as a watcher. Camera images are the cameras' own MJPG frames, passed through untouched at the camera's
 rate (640x480 wrists, 640x360 head), one `<img>` per camera.
 
 Not here yet: end-effector (x/y/pitch) keys, which need `xlerobot_kinematics`; a gamepad; WebRTC.
@@ -72,7 +74,7 @@ Not here yet: end-effector (x/y/pitch) keys, which need `xlerobot_kinematics`; a
 ## WebSocket protocol
 
 Text frames are JSON. Server to browser: `hello {you, cameras, driver}`, `state {...RobotState}` at 30 Hz,
-`driver {id|null}`, `error {msg}`. Browser to server: `drive`, `enable {on}`, `home`, `stop`, `release`,
+`driver {id|null}`, `error {msg}`. Browser to server: `drive {take_over?}`, `enable {on}`, `home`, `stop`, `release`,
 `arm {arm, joints, unit}`, `head {pan?, tilt?}` (deg), `base {vx, vy, wz}` (m/s, m/s, deg/s). Binary frames:
 `[id_len u8][camera id][JPEG]`.
 
